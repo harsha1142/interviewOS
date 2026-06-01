@@ -1,0 +1,542 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live Interview</title>
+  <script src="https://cdn.jsdelivr.net/npm/livekit-client/dist/livekit-client.umd.min.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:        #0d0f14;
+      --surface:   #161b27;
+      --surface2:  #1e2535;
+      --border:    #252d3d;
+      --text:      #e2e8f0;
+      --muted:     #8b92a5;
+      --accent:    #4f7ef7;
+      --accent-h:  #3b68e8;
+      --success:   #22c55e;
+      --danger:    #ef4444;
+      --warn:      #f59e0b;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .hidden { display: none !important; }
+
+    /* ── Shared screen wrapper ── */
+    .screen {
+      width: 100%;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+
+    /* ── Card (used on landing, check, rules, end, error) ── */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 40px;
+      width: 100%;
+      max-width: 480px;
+    }
+
+    .logo {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 28px;
+    }
+
+    h1 { font-size: 26px; font-weight: 700; color: #f0f4ff; margin-bottom: 6px; }
+    h2 { font-size: 20px; font-weight: 700; color: #f0f4ff; margin-bottom: 6px; }
+
+    p, .subtitle {
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.6;
+      margin-bottom: 0;
+    }
+
+    /* ── Info row (landing) ── */
+    .info-box {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 18px;
+      margin: 20px 0 4px;
+      font-size: 13px;
+    }
+    .info-box .label { color: var(--muted); }
+    .info-box .value { color: var(--text); font-weight: 500; }
+
+    .expiry-note { font-size: 12px; color: var(--muted); margin-top: 6px; margin-bottom: 0; }
+
+    /* ── Buttons ── */
+    .btn-primary {
+      display: block;
+      width: 100%;
+      padding: 14px 24px;
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      margin-top: 28px;
+      transition: background 0.15s;
+    }
+    .btn-primary:hover:not(:disabled) { background: var(--accent-h); }
+    .btn-primary:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    /* ── System check ── */
+    .camera-preview {
+      width: 100%;
+      aspect-ratio: 16/9;
+      background: #0d0f14;
+      border-radius: 8px;
+      object-fit: cover;
+      transform: scaleX(-1);
+      margin: 16px 0;
+      border: 1px solid var(--border);
+    }
+
+    .check-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin: 4px 0 0;
+    }
+
+    .check-item {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 11px 14px;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 13px;
+    }
+
+    .check-icon {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    .check-item.pending .check-icon { background: #2a3350; color: var(--muted); }
+    .check-item.pass    .check-icon { background: #14532d; color: var(--success); }
+    .check-item.fail    .check-icon { background: #450a0a; color: var(--danger); }
+
+    .check-label { flex: 1; color: #c4cad8; }
+    .check-status { font-size: 12px; color: var(--muted); }
+    .check-item.pass .check-status { color: var(--success); }
+    .check-item.fail .check-status { color: var(--danger); }
+
+    /* ── Rules ── */
+    .rules-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin: 20px 0 0;
+    }
+
+    .rules-list li {
+      position: relative;
+      padding: 12px 14px 12px 38px;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 13px;
+      color: #c4cad8;
+      line-height: 1.5;
+    }
+
+    .rules-list li::before {
+      content: '•';
+      position: absolute;
+      left: 16px;
+      color: var(--accent);
+      font-size: 16px;
+      line-height: 1.5;
+    }
+
+    /* ── Interview room ── */
+    #screen-room {
+      padding: 0;
+      align-items: stretch;
+    }
+
+    .room-layout {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      min-height: 100vh;
+      background: #0a0c12;
+    }
+
+    .room-topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 12px 24px;
+      background: #0d1117;
+      border-bottom: 1px solid #1c2333;
+      flex-shrink: 0;
+    }
+
+    .room-info { font-size: 13px; color: var(--muted); }
+    .room-info strong { color: var(--text); }
+
+    .rec-badge {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--danger);
+    }
+
+    .rec-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--danger);
+      animation: blink 1.6s ease-in-out infinite;
+    }
+
+    @keyframes blink {
+      0%, 100% { opacity: 1; }
+      50%       { opacity: 0.25; }
+    }
+
+    .warning-banner {
+      padding: 11px 24px;
+      background: #78350f;
+      border-bottom: 1px solid #92400e;
+      font-size: 13px;
+      color: #fcd34d;
+      text-align: center;
+      font-weight: 500;
+    }
+
+    .room-main {
+      flex: 1;
+      display: flex;
+      gap: 20px;
+      padding: 20px 24px;
+      align-items: flex-start;
+      overflow: hidden;
+    }
+
+    /* Left: video panel */
+    .video-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      width: 260px;
+      flex-shrink: 0;
+    }
+
+    .video-box {
+      width: 100%;
+      aspect-ratio: 4/3;
+      background: #1a1f2e;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+
+    .face-status {
+      text-align: center;
+      font-size: 11px;
+      color: var(--success);
+      padding: 4px 8px;
+      background: #0f2a1a;
+      border-radius: 4px;
+    }
+
+    /* Centre: question panel */
+    .question-panel {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      padding: 22px;
+      background: #0d1117;
+      border: 1px solid #1c2333;
+      border-radius: 12px;
+      min-height: 280px;
+    }
+
+    .ai-status {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--accent);
+      letter-spacing: 0.03em;
+    }
+
+    .question-text {
+      flex: 1;
+      font-size: 17px;
+      line-height: 1.7;
+      color: var(--text);
+    }
+
+    .question-nudge {
+      font-size: 13px;
+      color: var(--warn);
+      padding: 8px 12px;
+      background: rgba(245,158,11,0.08);
+      border-radius: 6px;
+      border: 1px solid rgba(245,158,11,0.2);
+    }
+
+    .timer-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: auto;
+    }
+
+    .timer-elapsed {
+      font-size: 11px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .timer-question {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .btn-play {
+      margin-top: 10px;
+      padding: 8px 20px;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .btn-play:hover { background: var(--border); }
+
+    /* Bottom bar */
+    .room-bottom {
+      padding: 16px 24px;
+      border-top: 1px solid #1c2333;
+      background: #0d1117;
+      display: flex;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .btn-submit {
+      padding: 13px 52px;
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .btn-submit:hover:not(:disabled) { background: var(--accent-h); }
+    .btn-submit:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    /* ── End / Error screens ── */
+    .end-icon, .error-icon {
+      width: 56px;
+      height: 56px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 22px;
+      font-weight: 700;
+      margin: 0 auto 24px;
+    }
+
+    .end-icon   { background: #14532d; color: var(--success); }
+    .error-icon { background: #450a0a; color: var(--danger); }
+
+    .card h2 + p { margin-top: 10px; }
+    .note { font-size: 12px; color: var(--muted); margin-top: 12px; }
+  </style>
+</head>
+<body>
+
+  <!-- ── Screen 1: Landing ───────────────────────────────────────────────── -->
+  <div id="screen-landing" class="screen hidden">
+    <div class="card">
+      <div class="logo">InterviewOS</div>
+      <h1>Hello, <span id="candidate-name"></span></h1>
+      <p class="subtitle" style="margin-top:6px">
+        You've been invited to interview for <strong id="job-role" style="color:var(--text)"></strong>
+      </p>
+
+      <div class="info-box">
+        <span class="label">Link valid until</span>
+        <span class="value" id="expiry-time"></span>
+      </div>
+      <p class="expiry-note" id="expiry-note"></p>
+
+      <button id="begin-btn" class="btn-primary">Begin Interview</button>
+    </div>
+  </div>
+
+  <!-- ── Screen 2: System Check ─────────────────────────────────────────── -->
+  <div id="screen-check" class="screen hidden">
+    <div class="card">
+      <div class="logo">InterviewOS</div>
+      <h2>System Check</h2>
+      <p style="margin-top:6px">Make sure everything is ready before we start.</p>
+
+      <video id="camera-preview" class="camera-preview" muted autoplay playsinline></video>
+
+      <div class="check-list">
+        <div id="check-camera" class="check-item pending">
+          <span class="check-icon">…</span>
+          <span class="check-label">Camera</span>
+          <span class="check-status">Checking…</span>
+        </div>
+        <div id="check-mic" class="check-item pending">
+          <span class="check-icon">…</span>
+          <span class="check-label">Microphone</span>
+          <span class="check-status">Checking…</span>
+        </div>
+        <div id="check-internet" class="check-item pending">
+          <span class="check-icon">…</span>
+          <span class="check-label">Internet</span>
+          <span class="check-status">Checking…</span>
+        </div>
+        <div id="check-browser" class="check-item pending">
+          <span class="check-icon">…</span>
+          <span class="check-label">Browser</span>
+          <span class="check-status">Checking…</span>
+        </div>
+      </div>
+
+      <button id="continue-btn" class="btn-primary" disabled>Continue</button>
+    </div>
+  </div>
+
+  <!-- ── Screen 3: Rules & Consent ──────────────────────────────────────── -->
+  <div id="screen-rules" class="screen hidden">
+    <div class="card">
+      <div class="logo">InterviewOS</div>
+      <h2>Before We Begin</h2>
+      <p style="margin-top:6px">Please read and acknowledge the following:</p>
+
+      <ul class="rules-list">
+        <li>This interview is recorded (audio + periodic snapshots)</li>
+        <li>Do not switch tabs or leave this window during the interview</li>
+        <li>Ensure you are alone in a quiet, well-lit space</li>
+        <li>You will receive 2 warnings before your session is terminated</li>
+      </ul>
+
+      <button id="agree-btn" class="btn-primary">I understand and agree</button>
+    </div>
+  </div>
+
+  <!-- ── Screen 5: Interview Room ───────────────────────────────────────── -->
+  <div id="screen-room" class="screen hidden">
+    <div class="room-layout">
+
+      <div class="room-topbar">
+        <div class="room-info">
+          <strong id="room-candidate-name"></strong>
+          <span style="margin:0 6px">·</span>
+          <span id="room-job-title"></span>
+        </div>
+        <div class="rec-badge">
+          <span class="rec-dot"></span>
+          Recording
+        </div>
+      </div>
+
+      <div id="warning-banner" class="warning-banner hidden"></div>
+
+      <div class="room-main">
+        <div class="video-panel">
+          <div id="local-video" class="video-box"></div>
+          <div id="face-status" class="face-status">Face detected</div>
+        </div>
+
+        <div class="question-panel">
+          <div id="ai-status" class="ai-status">Connecting…</div>
+          <div id="question-text" class="question-text">
+            Please wait while we connect you to your interviewer.
+          </div>
+          <div id="question-nudge" class="question-nudge hidden"></div>
+          <div class="timer-row">
+            <span id="elapsed-timer" class="timer-elapsed">00:00</span>
+            <span id="question-timer" class="timer-question">05:00</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="room-bottom">
+        <button id="submit-btn" class="btn-submit">Submit Answer</button>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- ── Screen 6: End ──────────────────────────────────────────────────── -->
+  <div id="screen-end" class="screen hidden">
+    <div class="card" style="text-align:center">
+      <div class="end-icon">✓</div>
+      <h2>Interview Complete</h2>
+      <p id="end-message" style="margin-top:10px">
+        Thank you for completing your interview. Our team will be in touch soon.
+      </p>
+    </div>
+  </div>
+
+  <!-- ── Error Screen ────────────────────────────────────────────────────── -->
+  <div id="screen-error" class="screen hidden">
+    <div class="card" style="text-align:center">
+      <div class="error-icon">!</div>
+      <h2>Something went wrong</h2>
+      <p id="error-message" style="margin-top:10px"></p>
+      <p class="note">If this problem persists, please contact the HR team.</p>
+    </div>
+  </div>
+
+  <script src="/static/face-api.min.js"></script>
+  <script src="/static/proctoring.js"></script>
+  <script src="/static/room.js"></script>
+</body>
+</html>
