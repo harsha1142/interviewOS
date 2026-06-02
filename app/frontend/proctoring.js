@@ -6,8 +6,8 @@
 const MODEL_URL        = '/static/models';
 const FACE_CHECK_MS    = 3000;    // face detection every 3 s
 const FRAME_PERIOD_MS  = 60000;   // identity frame every 60 s
-const NO_FACE_GRACE    = 2;       // consecutive misses before flagging
-const SCORE_THRESHOLD  = 0.5;
+const NO_FACE_GRACE    = 3;       // consecutive misses before flagging
+const SCORE_THRESHOLD  = 0.3;
 const JPEG_QUALITY     = 0.8;     // 80% — matches plan spec
 
 let _getWs       = null;

@@ -15,7 +15,7 @@ from app.config import SMALLEST_AI_API_KEY
 
 ATOM_WS_URL = "wss://atom.smallest.ai/listen"
 CHUNK_BYTES = 8192          # ~256 ms of int16 audio at 16 kHz
-RECEIVE_TIMEOUT_S = 20      # max seconds to wait for final transcript
+RECEIVE_TIMEOUT_S = 30      # max seconds to wait for final transcript
 
 
 async def transcribe_pcm(pcm_data: bytes, sample_rate: int = 16000) -> str:
@@ -34,7 +34,8 @@ async def transcribe_pcm(pcm_data: bytes, sample_rate: int = 16000) -> str:
         f"&encoding=linear16"
     )
 
-    parts: list[str] = []
+    finals: list[str] = []
+    last_partial: str = ""
 
     async with websockets.connect(url, ping_interval=None) as ws:
         # Stream audio chunks
@@ -59,16 +60,29 @@ async def transcribe_pcm(pcm_data: bytes, sample_rate: int = 16000) -> str:
                         or msg.get("transcript")
                         or msg.get("alternatives", [{}])[0].get("transcript", "")
                     )
-                    is_final = msg.get("is_final", True) or msg.get("type") == "final"
 
-                    if text and is_final:
-                        parts.append(text.strip())
+                    # Prefer explicit is_final=True; also accept type=="final".
+                    # If the API never sends is_final, we fall back to the last
+                    # partial received (see below) — this avoids collecting
+                    # duplicate intermediate results while still getting output.
+                    is_final = (msg.get("is_final") is True) or (
+                        msg.get("type") in ("final", "done", "end")
+                    )
 
-                    # Some APIs send a "done" / "end" marker
+                    if text:
+                        if is_final:
+                            finals.append(text.strip())
+                        else:
+                            last_partial = text.strip()  # rolling best partial
+
+                    # Some APIs send a "done" / "end" / "SessionTerminated" marker
                     if msg.get("type") in ("done", "end", "SessionTerminated"):
                         break
 
         except (asyncio.TimeoutError, websockets.exceptions.ConnectionClosed):
             pass
 
-    return " ".join(parts).strip()
+    # If no explicit finals arrived (API doesn't send is_final), use the last
+    # partial as the best available transcript rather than returning empty.
+    result = finals if finals else ([last_partial] if last_partial else [])
+    return " ".join(result).strip()

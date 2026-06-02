@@ -15,13 +15,37 @@ const state = {
   // Per-question countdown timer
   questionInterval: null,
   questionSeconds: 300,   // 5 minutes
-  // Audio capture
+  // Audio capture + visualizer
   audioCtx: null,
   audioProcessor: null,
+  analyser: null,
+  animFrameId: null,
+  audioKeepaliveInterval: null,
+  // Dedicated TTS player — separate from mic AudioContext
+  ttsPlayer: null,
+  ttsObjectUrl: null,
 };
 
 const QUESTION_LIMIT = 300;  // 5 min in seconds
 const NUDGE_AT      = 180;   // 3 min — matches backend
+
+// Returns a data URL for a minimal valid 1-sample silent WAV (46 bytes).
+// Used to pre-unlock the <audio> TTS player inside a user gesture.
+function _silentWavDataUrl() {
+  const buf = new ArrayBuffer(46);
+  const v   = new DataView(buf);
+  const u   = new Uint8Array(buf);
+  u.set([82,73,70,70], 0);  v.setUint32(4, 38, true);      // RIFF
+  u.set([87,65,86,69], 8);                                   // WAVE
+  u.set([102,109,116,32], 12); v.setUint32(16, 16, true);   // fmt
+  v.setUint16(20, 1, true);    v.setUint16(22, 1, true);    // PCM, mono
+  v.setUint32(24, 8000, true); v.setUint32(28, 16000, true);// 8 kHz, byte rate
+  v.setUint16(32, 2, true);    v.setUint16(34, 16, true);   // block align, 16-bit
+  u.set([100,97,116,97], 36);  v.setUint32(40, 2, true);    // data, 2 bytes
+  // 2 bytes of silence remain zero
+  const blob = new Blob([buf], { type: 'audio/wav' });
+  return URL.createObjectURL(blob);
+}
 
 // ─── Screen management ────────────────────────────────────────────────────────
 
@@ -140,6 +164,21 @@ document.getElementById('agree-btn').addEventListener('click', async () => {
   btn.disabled    = true;
   btn.textContent = 'Connecting…';
 
+  // AudioContext for mic capture + visualizer — created inside user gesture.
+  state.audioCtx = new AudioContext();
+  if (state.audioCtx.state === 'suspended') state.audioCtx.resume();
+
+  // Dedicated <audio> element for TTS playback — completely separate from the
+  // mic AudioContext so echo cancellation works correctly.
+  // We must call .play() with a real audio source *inside* this gesture handler
+  // or Chrome will block all future .play() calls on this element.
+  // Play a real silent WAV (1 sample, inaudible) inside this gesture handler.
+  // This registers the element with Chrome's autoplay policy so all future
+  // .play() calls succeed without needing another user gesture.
+  state.ttsPlayer = new Audio();
+  state.ttsPlayer.src = _silentWavDataUrl();
+  state.ttsPlayer.play().catch(() => {});
+
   let res;
   try {
     res = await fetch(`/api/session/join?slot_id=${state.slotId}`);
@@ -217,6 +256,16 @@ async function connectToRoom() {
   state.room.on(RoomEvent.Disconnected, () => {
     console.warn('LiveKit disconnected');
     stopAudioCapture();
+    // Show a non-dismissible banner so the candidate knows to refresh.
+    // The session stays in IN_PROGRESS on the backend so they can rejoin.
+    const banner = document.getElementById('warning-banner');
+    if (banner) {
+      banner.textContent = 'Connection lost — please refresh the page to rejoin your interview.';
+      banner.style.background = '#450a0a';
+      banner.style.borderColor = '#7f1d1d';
+      banner.style.color = '#fca5a5';
+      banner.classList.remove('hidden');
+    }
   });
 
   await state.room.connect(state.livekitUrl, state.livekitToken);
@@ -231,13 +280,18 @@ async function connectToRoom() {
 const TARGET_SR = 16000;
 
 function startAudioCapture(mediaStreamTrack) {
-  if (state.audioCtx) return;
+  if (state.audioProcessor) return;
+  if (!state.audioCtx) state.audioCtx = new AudioContext();
 
   const stream = new MediaStream([mediaStreamTrack]);
-  state.audioCtx = new AudioContext();
   const source = state.audioCtx.createMediaStreamSource(stream);
-  state.audioProcessor = state.audioCtx.createScriptProcessor(4096, 1, 1);
 
+  // Analyser for the voice visualizer
+  state.analyser = state.audioCtx.createAnalyser();
+  state.analyser.fftSize = 256;
+  source.connect(state.analyser);
+
+  state.audioProcessor = state.audioCtx.createScriptProcessor(4096, 1, 1);
   const ratio = state.audioCtx.sampleRate / TARGET_SR;
 
   state.audioProcessor.onaudioprocess = (e) => {
@@ -253,15 +307,65 @@ function startAudioCapture(mediaStreamTrack) {
     state.ws.send(pcm16.buffer);
   };
 
+  // Muted gain node keeps ScriptProcessor firing without echoing mic to speakers
+  const mute = state.audioCtx.createGain();
+  mute.gain.value = 0;
   source.connect(state.audioProcessor);
-  state.audioProcessor.connect(state.audioCtx.destination);
+  state.audioProcessor.connect(mute);
+  mute.connect(state.audioCtx.destination);
+
+  // Chrome can silently suspend an AudioContext after a period of inactivity.
+  // If that happens the ScriptProcessor stops firing and no PCM is sent.
+  // This interval detects and recovers from suspension every second.
+  state.audioKeepaliveInterval = setInterval(() => {
+    if (state.audioCtx?.state === 'suspended') {
+      state.audioCtx.resume().catch(() => {});
+    }
+  }, 1000);
+
+  startVisualization();
 }
 
 function stopAudioCapture() {
+  clearInterval(state.audioKeepaliveInterval);
+  state.audioKeepaliveInterval = null;
+  if (state.animFrameId) {
+    cancelAnimationFrame(state.animFrameId);
+    state.animFrameId = null;
+  }
+  state.analyser = null;
   state.audioProcessor?.disconnect();
   state.audioProcessor = null;
   state.audioCtx?.close();
   state.audioCtx = null;
+}
+
+function startVisualization() {
+  const canvas = document.getElementById('voice-canvas');
+  if (!canvas || !state.analyser) return;
+  canvas.width  = canvas.clientWidth  || 260;
+  canvas.height = canvas.clientHeight || 48;
+  const ctx    = canvas.getContext('2d');
+  const bufLen = state.analyser.frequencyBinCount;
+  const data   = new Uint8Array(bufLen);
+
+  function draw() {
+    state.animFrameId = requestAnimationFrame(draw);
+    if (!state.analyser) return;
+    state.analyser.getByteFrequencyData(data);
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const barW = canvas.width / bufLen * 2.5;
+    let x = 0;
+    for (let i = 0; i < bufLen; i++) {
+      const norm      = data[i] / 255;
+      const barH      = norm * canvas.height;
+      ctx.fillStyle   = `rgba(79,126,247,${0.35 + norm * 0.65})`;
+      ctx.fillRect(x, canvas.height - barH, barW, barH);
+      x += barW + 1;
+    }
+  }
+  draw();
 }
 
 // ─── WebSocket ────────────────────────────────────────────────────────────────
@@ -329,10 +433,15 @@ function handleServerMessage(msg) {
 // ─── Question display + audio playback ────────────────────────────────────────
 
 function showQuestion(data) {
-  // Show question text
   document.getElementById('question-text').textContent = data.text;
-  document.getElementById('ai-status').textContent =
-    data.has_audio ? 'Alex is speaking…' : 'Alex asked:';
+
+  if (data.audio_b64) {
+    document.getElementById('ai-status').textContent = 'Alex is speaking…';
+  } else {
+    // Backend tried TTS but it failed, or TTS was skipped — make it obvious
+    document.getElementById('ai-status').textContent =
+      'Alex asked: (audio unavailable — please read above)';
+  }
 
   clearNudge();
   resetQuestionTimer();
@@ -340,59 +449,79 @@ function showQuestion(data) {
   if (data.audio_b64) {
     playAudio(data.audio_b64);
   } else {
-    // No TTS audio — enable submit straight away
     document.getElementById('submit-btn').disabled = false;
   }
 }
 
+function _sendWs(type) {
+  if (state.ws?.readyState === WebSocket.OPEN)
+    state.ws.send(JSON.stringify({ type, data: {} }));
+}
+
 function playAudio(b64) {
   document.getElementById('submit-btn').disabled = true;
+
+  // Revoke any previous object URL to avoid memory leaks
+  if (state.ttsObjectUrl) {
+    URL.revokeObjectURL(state.ttsObjectUrl);
+    state.ttsObjectUrl = null;
+  }
+
+  const player = state.ttsPlayer;
+  if (!player) {
+    _readyForAnswer();
+    return;
+  }
 
   const binary = atob(b64);
   const bytes  = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
 
   const blob = new Blob([bytes], { type: 'audio/wav' });
-  const url  = URL.createObjectURL(blob);
-  const audio = new Audio(url);
+  state.ttsObjectUrl = URL.createObjectURL(blob);
 
-  audio.addEventListener('play', () => {
-    state.ws?.readyState === WebSocket.OPEN &&
-      state.ws.send(JSON.stringify({ type: 'ai_speaking_start', data: {} }));
-  });
+  // Stop any currently playing TTS before starting a new one
+  player.pause();
+  player.currentTime = 0;
 
-  audio.addEventListener('ended', () => {
-    URL.revokeObjectURL(url);
-    state.ws?.readyState === WebSocket.OPEN &&
-      state.ws.send(JSON.stringify({ type: 'ai_speaking_end', data: {} }));
-    document.getElementById('ai-status').textContent = 'Your turn — speak your answer';
-    document.getElementById('submit-btn').disabled = false;
-  });
+  function onDone() {
+    // 300 ms buffer so any room echo fully clears before mic recording resumes
+    setTimeout(() => {
+      _sendWs('ai_speaking_end');
+      _readyForAnswer();
+    }, 300);
+  }
 
-  audio.addEventListener('error', () => {
-    // Playback failed — still let candidate answer
-    URL.revokeObjectURL(url);
-    document.getElementById('ai-status').textContent = 'Your turn — speak your answer';
-    document.getElementById('submit-btn').disabled = false;
-  });
+  player.onended = onDone;
+  player.onerror = onDone;
+  player.src = state.ttsObjectUrl;
 
-  audio.play().catch(() => {
-    // Autoplay blocked — show a "Tap to hear question" button
-    document.getElementById('ai-status').textContent =
-      'Click "Play question" to hear Alex';
-    const playBtn = document.createElement('button');
-    playBtn.textContent = 'Play question';
-    playBtn.className = 'btn-play';
-    playBtn.onclick = () => { audio.play(); playBtn.remove(); };
-    document.getElementById('question-text').after(playBtn);
-    document.getElementById('submit-btn').disabled = false;
-  });
+  _sendWs('ai_speaking_start');
+  player.play().catch(onDone);
+}
+
+function _readyForAnswer() {
+  document.getElementById('ai-status').textContent = 'Your turn — speak your answer';
+  document.getElementById('submit-btn').disabled = false;
 }
 
 function showTranscript(text) {
-  document.getElementById('question-text').innerHTML =
-    `<span style="color:var(--muted);font-size:13px">You said:</span><br>${escapeHtml(text)}`;
-  document.getElementById('ai-status').textContent = 'Processing your answer…';
+  const isNoSpeech = text === '[no speech detected]';
+
+  if (isNoSpeech) {
+    document.getElementById('question-text').innerHTML =
+      `<span style="color:var(--danger);font-size:14px">⚠ No audio detected.</span>` +
+      `<br><span style="color:var(--muted);font-size:13px">` +
+      `Check that your microphone is not muted, then speak your answer and click Submit again.` +
+      `</span>`;
+    document.getElementById('ai-status').textContent = 'Mic issue — please retry';
+    // Re-enable submit so the candidate can try again
+    document.getElementById('submit-btn').disabled = false;
+  } else {
+    document.getElementById('question-text').innerHTML =
+      `<span style="color:var(--muted);font-size:13px">You said:</span><br>${escapeHtml(text)}`;
+    document.getElementById('ai-status').textContent = 'Processing your answer…';
+  }
 }
 
 // ─── Per-question countdown timer ────────────────────────────────────────────
@@ -465,6 +594,8 @@ function endInterview(customMsg) {
   clearInterval(state.elapsedInterval);
   clearInterval(state.questionInterval);
   stopAudioCapture();
+  if (state.ttsPlayer) { state.ttsPlayer.pause(); state.ttsPlayer = null; }
+  if (state.ttsObjectUrl) { URL.revokeObjectURL(state.ttsObjectUrl); state.ttsObjectUrl = null; }
   if (typeof stopProctoring === 'function') stopProctoring();
   state.ws?.close();
   state.room?.disconnect();
@@ -487,6 +618,8 @@ function escapeHtml(str) {
 
 document.getElementById('submit-btn').addEventListener('click', () => {
   if (state.ws?.readyState === WebSocket.OPEN) {
+    // Safety net: ensure backend exits ai_speaking mode before processing the answer
+    _sendWs('ai_speaking_end');
     state.ws.send(JSON.stringify({ type: 'submit', data: {} }));
     document.getElementById('ai-status').textContent = 'Transcribing your answer…';
     document.getElementById('submit-btn').disabled = true;

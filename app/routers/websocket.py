@@ -52,6 +52,12 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
         while True:
             message = await websocket.receive()
 
+            # Starlette's low-level receive() returns a disconnect dict instead
+            # of raising WebSocketDisconnect — catch it here so the next
+            # receive() call doesn't throw RuntimeError.
+            if message.get("type") == "websocket.disconnect":
+                break
+
             # Binary = raw PCM audio chunk from the browser
             if "bytes" in message and message["bytes"]:
                 if not session.get("ai_speaking"):   # drop audio while AI speaks
@@ -114,6 +120,8 @@ async def _handle_submit(
     audio_file,
     audio_path: Path,
 ):
+    # Safety reset — ensures audio is recorded even if ai_speaking_end was never received
+    session["ai_speaking"] = False
     _cancel_timer(session_id)
     audio_file.flush()
 
@@ -127,21 +135,31 @@ async def _handle_submit(
             transcript = await stt_service.transcribe_pcm(pcm_data)
         except Exception as exc:
             print(f"[STT error] {session_id}: {exc}")
-    transcript = transcript or "[no speech detected]"
+    NO_SPEECH = "[no speech detected]"
+    transcript = transcript or NO_SPEECH
 
     q_num = session["questions_asked"]
 
-    # Struggle detection for Phase 4 scoring
+    # Struggle detection for Phase 4 scoring (skip STT failures)
     if llm_service.is_struggling(transcript):
         session["struggle_log"].append({
             "question_number": q_num,
             "transcript_snippet": transcript[:120],
         })
 
+    # When STT captures nothing, replace with a clear instruction so GPT-4o
+    # briefly acknowledges the issue and repeats the question rather than
+    # treating silence as a real answer.
+    history_text = (
+        "[Candidate's audio was not captured. Acknowledge this very briefly "
+        "and repeat your previous question.]"
+        if transcript == NO_SPEECH else transcript
+    )
+
     # Store candidate turn
     session["conversation_history"].append({
         "speaker": "candidate",
-        "text": transcript,
+        "text": history_text,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "question_number": q_num,
     })

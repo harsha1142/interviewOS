@@ -274,6 +274,15 @@
       border: 1px solid var(--border);
     }
 
+    .voice-canvas {
+      width: 100%;
+      height: 48px;
+      border-radius: 6px;
+      background: #0d1117;
+      border: 1px solid var(--border);
+      display: block;
+    }
+
     .face-status {
       text-align: center;
       font-size: 11px;
@@ -491,6 +500,7 @@
       <div class="room-main">
         <div class="video-panel">
           <div id="local-video" class="video-box"></div>
+          <canvas id="voice-canvas" class="voice-canvas"></canvas>
           <div id="face-status" class="face-status">Face detected</div>
         </div>
 

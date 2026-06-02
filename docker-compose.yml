@@ -3,10 +3,11 @@ version: "3.9"
 services:
   interviewos:
     build: .
-    network_mode: "host"               # avoids runc sysctl bug on cgroup v2 systems
+    ports:
+      - "8000:8000"
     env_file:
       - .env
     volumes:
-      - .:/app                          # hot-reload during dev
+      - .:/app
       - /tmp/interviewos:/tmp/interviewos
     restart: unless-stopped

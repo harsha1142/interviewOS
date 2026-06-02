@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 
 from app.config import LIVEKIT_URL, VIDEO_APP_SECRET
 from app.models.schemas import SessionStartRequest, SessionStartResponse
-from app.services import livekit_service, scoring_service
+from app.services import livekit_service, scoring_service, stt_service, tts_service
 from app.session_store import sessions
 
 router = APIRouter(prefix="/api")
@@ -20,6 +20,35 @@ def require_secret(x_video_app_secret: str = Header(...)):
 @router.get("/health")
 async def health():
     return {"status": "healthy"}
+
+
+@router.get("/health/services", dependencies=[Depends(require_secret)])
+async def health_services():
+    """
+    Tests live connectivity to Smallest.ai TTS and STT APIs.
+    Returns {"tts": "ok"|"error: ...", "stt": "ok"|"error: ..."}.
+    Use this to distinguish API failures from code bugs.
+    """
+    results: dict[str, str] = {}
+
+    # ── TTS ──────────────────────────────────────────────────────────────────
+    try:
+        audio = await tts_service.synthesize("Hello.")
+        results["tts"] = f"ok ({len(audio)} bytes)"
+    except Exception as exc:
+        results["tts"] = f"error: {exc}"
+
+    # ── STT ──────────────────────────────────────────────────────────────────
+    # Send 0.5 s of silence (8000 int16 samples = 16000 bytes at 16 kHz).
+    # A healthy STT endpoint will accept it and return an empty transcript.
+    try:
+        silence = bytes(16000)
+        await stt_service.transcribe_pcm(silence)
+        results["stt"] = "ok"
+    except Exception as exc:
+        results["stt"] = f"error: {exc}"
+
+    return results
 
 
 @router.post(
@@ -151,7 +180,7 @@ _MOCK_HISTORY = [
 ]
 
 
-@router.post("/dev/trigger-scoring/{session_id}")
+@router.post("/dev/trigger-scoring/{session_id}", dependencies=[Depends(require_secret)])
 async def dev_trigger_scoring(session_id: str):
     """
     DEV ONLY — injects mock transcript if session has no history,

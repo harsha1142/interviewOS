@@ -94,12 +94,20 @@ async def get_next_message(session: dict) -> tuple[str, bool]:
     return clean, is_complete
 
 
+_SENTINEL_TEXTS = frozenset([
+    "[no speech detected]",
+    "[time limit reached — no answer submitted]",
+])
+
+
 def is_struggling(transcript: str) -> bool:
     """
     Heuristic: flag answers that are too short or contain known struggle phrases.
     Used to populate struggle_log entries for Phase 4 scoring.
     """
     text = transcript.lower().strip()
+    if text in _SENTINEL_TEXTS:
+        return False  # STT/timeout failure, not a struggling response
     if len(text.split()) < 8:
         return True
     return any(phrase in text for phrase in _STRUGGLE_PHRASES)
