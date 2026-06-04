@@ -49,9 +49,18 @@ Return ONLY a valid JSON object. No explanation, no markdown.
 async def score_session(session: dict) -> dict:
     """
     Run GPT-4o scoring on a session's transcript.
+    Uses Whisper audio transcript if available, falls back to conversation_history.
     Returns the complete Area 10 report dict.
     """
-    transcript_text = _format_transcript_for_prompt(session)
+    # Prefer Whisper audio transcript (more complete), fall back to conversation_history
+    audio_transcript = session.get("audio_transcript")
+    if audio_transcript:
+        transcript_text = (
+            f"[Full interview audio transcript from Whisper]:\n{audio_transcript}\n\n"
+            f"[Turn-by-turn conversation log]:\n{_format_transcript_for_prompt(session)}"
+        )
+    else:
+        transcript_text = _format_transcript_for_prompt(session)
 
     prompt = _SCORING_PROMPT.format(
         jd_text=session["jd"],
@@ -182,6 +191,7 @@ def _build_report(session: dict, scores: dict) -> dict:
 
         # Frames loaded from disk by post_session before scoring runs
         "identity_frames":    session.get("frames_b64", []),
-        "recording_available": False,   # Phase 5: LiveKit Egress not wired yet
-        "recording_url":       None,
+        "recording_available": bool(session.get("ogg_path")),
+        "recording_path":      session.get("ogg_path"),
+        "audio_transcript":    session.get("audio_transcript"),  # raw Whisper output
     }
