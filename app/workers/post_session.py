@@ -58,6 +58,17 @@ async def run_post_session(session_id: str) -> None:
         report = await scoring_service.score_session(session)
         if session.get("state") in ("COMPLETING", "IN_PROGRESS"):
             session["state"] = "COMPLETED"
+
+        # 4. Generate PDF transcript
+        try:
+            from app.services import pdf_service
+            pdf_path = pdf_service.generate_transcript_pdf(session_id, report)
+            session["transcript_pdf_path"] = str(pdf_path)
+            report["transcript_pdf_url"] = f"/api/report/{session_id}/transcript.pdf"
+            print(f"[post_session] PDF generated: {pdf_path}")
+        except Exception as pdf_exc:
+            print(f"[post_session] PDF generation failed: {pdf_exc}")
+
         session["report"] = report
         persist(session_id, session)
         print(f"[post_session] done — {session_id} → {session['state']}")

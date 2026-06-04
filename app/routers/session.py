@@ -1,8 +1,10 @@
 import secrets
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import FileResponse
 
 from app.config import LIVEKIT_URL, VIDEO_APP_SECRET
 from app.models.schemas import SessionStartRequest, SessionStartResponse
@@ -140,7 +142,35 @@ async def get_report(session_id: str):
     if session["state"] not in ("COMPLETED", "TERMINATED", "FAILED"):
         return {"status": "not_ready"}
 
-    return session.get("report", {"status": session["state"]})
+    report = session.get("report", {"status": session["state"]})
+
+    # Inject PDF download URL if the file exists
+    pdf_path = session.get("transcript_pdf_path", "")
+    if pdf_path and Path(pdf_path).exists():
+        report["transcript_pdf_url"] = f"/api/report/{session_id}/transcript.pdf"
+
+    return report
+
+
+@router.get("/report/{session_id}/transcript.pdf", dependencies=[Depends(require_secret)])
+async def download_transcript_pdf(session_id: str):
+    """Download the interview transcript as a formatted PDF."""
+    session = _get_or_404(session_id)
+
+    pdf_path_str = session.get("transcript_pdf_path", "")
+    if not pdf_path_str:
+        raise HTTPException(status_code=404, detail="Transcript PDF not yet generated")
+
+    pdf_path = Path(pdf_path_str)
+    if not pdf_path.exists():
+        raise HTTPException(status_code=404, detail="Transcript PDF file not found on disk")
+
+    safe_name = session.get("candidate_name", "candidate").replace(" ", "_")
+    return FileResponse(
+        path=str(pdf_path),
+        media_type="application/pdf",
+        filename=f"interview_transcript_{safe_name}.pdf",
+    )
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────

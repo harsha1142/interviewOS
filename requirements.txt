@@ -7,3 +7,4 @@ httpx
 pydantic
 python-multipart
 openai
+reportlab
