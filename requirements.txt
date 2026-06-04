@@ -2,6 +2,7 @@ fastapi
 uvicorn[standard]
 python-dotenv
 livekit-api
+livekit-agents[openai,silero]>=0.12.0
 httpx
 pydantic
 python-multipart
