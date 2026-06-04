@@ -82,7 +82,7 @@ async def get_next_message(session: dict) -> tuple[str, bool]:
     messages = _build_messages(session)
 
     response = await client.chat.completions.create(
-        model="gpt-4o",
+        model="gpt-4o-mini",
         messages=messages,
         temperature=0.7,
         max_tokens=300,

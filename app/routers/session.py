@@ -1,3 +1,4 @@
+import asyncio
 import secrets
 from datetime import datetime, timezone
 from typing import Any
@@ -6,8 +7,9 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 
 from app.config import LIVEKIT_URL, VIDEO_APP_SECRET
 from app.models.schemas import SessionStartRequest, SessionStartResponse
-from app.services import livekit_service, scoring_service, stt_service, tts_service
+from app.services import livekit_service, scoring_service
 from app.session_store import sessions
+from app.workers import post_session
 
 router = APIRouter(prefix="/api")
 
@@ -20,35 +22,6 @@ def require_secret(x_video_app_secret: str = Header(...)):
 @router.get("/health")
 async def health():
     return {"status": "healthy"}
-
-
-@router.get("/health/services", dependencies=[Depends(require_secret)])
-async def health_services():
-    """
-    Tests live connectivity to Smallest.ai TTS and STT APIs.
-    Returns {"tts": "ok"|"error: ...", "stt": "ok"|"error: ..."}.
-    Use this to distinguish API failures from code bugs.
-    """
-    results: dict[str, str] = {}
-
-    # ── TTS ──────────────────────────────────────────────────────────────────
-    try:
-        audio = await tts_service.synthesize("Hello.")
-        results["tts"] = f"ok ({len(audio)} bytes)"
-    except Exception as exc:
-        results["tts"] = f"error: {exc}"
-
-    # ── STT ──────────────────────────────────────────────────────────────────
-    # Send 0.5 s of silence (8000 int16 samples = 16000 bytes at 16 kHz).
-    # A healthy STT endpoint will accept it and return an empty transcript.
-    try:
-        silence = bytes(16000)
-        await stt_service.transcribe_pcm(silence)
-        results["stt"] = "ok"
-    except Exception as exc:
-        results["stt"] = f"error: {exc}"
-
-    return results
 
 
 @router.post(
@@ -88,6 +61,21 @@ async def start_session(payload: SessionStartRequest):
         "websocket": None,
     }
 
+    try:
+        await livekit_service.dispatch_agent(
+            room_name=room_name,
+            session_metadata={
+                "session_id": session_id,
+                "candidate_name": payload.candidate_name,
+                "job_title": payload.job_role_name,
+                "jd": payload.jd_text,
+                "cv": payload.resume_text,
+                "written_test": payload.written_test or "",
+            },
+        )
+    except Exception as exc:
+        print(f"[session/start] agent dispatch failed (non-fatal): {exc}")
+
     return SessionStartResponse(session_id=session_id)
 
 
@@ -123,8 +111,9 @@ async def join_session(slot_id: str):
         slot_id,
     )
 
-    if session["state"] == "CREATED":
-        session["state"] = "WAITING"
+    if session["state"] in ("CREATED", "WAITING"):
+        session["state"] = "IN_PROGRESS"
+        session["started_at"] = datetime.now(timezone.utc).isoformat()
 
     return {
         "livekit_url": LIVEKIT_URL,
@@ -141,6 +130,21 @@ async def get_report(session_id: str):
         return {"status": "not_ready"}
 
     return session.get("report", {"status": session["state"]})
+
+
+# ── Internal: called by the agent when the interview finishes ─────────────────
+
+@router.post("/internal/session/{session_id}/complete", dependencies=[Depends(require_secret)])
+async def agent_complete_session(session_id: str, body: dict):
+    session = _get_or_404(session_id)
+
+    session["conversation_history"] = body.get("conversation_history", [])
+    session["questions_asked"]      = body.get("questions_asked", 0)
+    session["warnings"]             = body.get("warnings", [])
+    session["state"]                = "COMPLETING"
+
+    asyncio.create_task(post_session.run_post_session(session_id))
+    return {"status": "ok"}
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────
@@ -166,41 +170,32 @@ def _check_expiry(session: dict[str, Any]) -> None:
         pass
 
 
-# ── DEV ONLY — remove before production ───────────────────────────────────────
+# ── DEV ONLY — remove before production ──────────────────────────────────────
 
 _MOCK_HISTORY = [
-    {"speaker": "ai",        "text": "Hi, I'm Alex! Great to meet you. Let's start — can you tell me a bit about yourself?", "timestamp": None, "question_number": 0},
-    {"speaker": "candidate", "text": "Sure! I've been a backend engineer for five years, mostly Python and FastAPI. I've built REST APIs, worked with PostgreSQL, and recently got into async systems.", "timestamp": None, "question_number": 1},
-    {"speaker": "ai",        "text": "Nice. Walk me through a time you designed a system that needed to scale.", "timestamp": None, "question_number": 1},
-    {"speaker": "candidate", "text": "We had a webhook ingestion service that was hitting 10k events per second at peak. I broke it into an async consumer using Redis Streams, fan-out workers, and a dead-letter queue for retries. Throughput went from 2k to 15k per second.", "timestamp": None, "question_number": 2},
-    {"speaker": "ai",        "text": "Good. How do you approach database migrations in a production environment?", "timestamp": None, "question_number": 2},
-    {"speaker": "candidate", "text": "I don't really know much about that honestly.", "timestamp": None, "question_number": 3},
-    {"speaker": "ai",        "text": "No worries — let's move on. What's your approach to API versioning?", "timestamp": None, "question_number": 3},
-    {"speaker": "candidate", "text": "I prefer URL path versioning — /v1/, /v2/ — because it's explicit. We keep deprecated versions alive for one release cycle with deprecation headers so clients have time to migrate.", "timestamp": None, "question_number": 4},
+    {"speaker": "ai",        "text": "Hi, I'm Alex! Great to meet you. Let's start — can you tell me a bit about yourself?"},
+    {"speaker": "candidate", "text": "Sure! I've been a backend engineer for five years, mostly Python and FastAPI."},
+    {"speaker": "ai",        "text": "Walk me through a time you designed a system that needed to scale."},
+    {"speaker": "candidate", "text": "We had a webhook ingestion service hitting 10k events per second. I broke it into an async consumer using Redis Streams."},
+    {"speaker": "ai",        "text": "How do you approach database migrations in a production environment?"},
+    {"speaker": "candidate", "text": "I don't really know much about that honestly."},
+    {"speaker": "ai",        "text": "No worries — let's move on. What's your approach to API versioning?"},
+    {"speaker": "candidate", "text": "I prefer URL path versioning — /v1/, /v2/ — because it's explicit."},
 ]
 
 
 @router.post("/dev/trigger-scoring/{session_id}", dependencies=[Depends(require_secret)])
 async def dev_trigger_scoring(session_id: str):
-    """
-    DEV ONLY — injects mock transcript if session has no history,
-    runs GPT-4o scoring, returns the full Area 10 report.
-    Remove this endpoint before production.
-    """
     session = _get_or_404(session_id)
 
-    # Inject mock data if nothing has been recorded yet
     if not session.get("conversation_history"):
         now = datetime.now(timezone.utc).isoformat()
         session["started_at"] = session["started_at"] or now
-        history = []
-        for entry in _MOCK_HISTORY:
-            history.append({**entry, "timestamp": now})
-        session["conversation_history"] = history
+        session["conversation_history"] = [{**e, "timestamp": now} for e in _MOCK_HISTORY]
         session["questions_asked"] = 4
 
     try:
-        session["state"] = "COMPLETING"          # set before scoring so status is correct
+        session["state"] = "COMPLETING"
         report = await scoring_service.score_session(session)
         session["state"] = "COMPLETED"
         session["report"] = report

@@ -21,7 +21,7 @@ let _frameInterval = null;
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 function initProctoring(getWs, getVideoEl) {
-  _getWs     = getWs;
+  _getWs      = getWs;
   _getVideoEl = getVideoEl;
 
   _initTabSwitch();

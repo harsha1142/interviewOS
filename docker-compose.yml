@@ -1,12 +1,22 @@
-version: "3.9"
-
 services:
-  interviewos:
+  web:
     build: .
-    network_mode: "host"               # avoids runc sysctl bug on cgroup v2 systems
+    network_mode: "host"
     env_file:
       - .env
     volumes:
       - .:/app
       - /tmp/interviewos:/tmp/interviewos
     restart: unless-stopped
+
+  agent:
+    build: .
+    network_mode: "host"
+    command: python -m app.agent start
+    env_file:
+      - .env
+    volumes:
+      - .:/app
+    restart: unless-stopped
+    depends_on:
+      - web

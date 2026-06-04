@@ -59,7 +59,7 @@ async def score_session(session: dict) -> dict:
     )
 
     response = await client.chat.completions.create(
-        model="gpt-4o",
+        model="gpt-4o-mini",
         messages=[{"role": "user", "content": prompt}],
         temperature=0,          # deterministic scoring
         max_tokens=1500,

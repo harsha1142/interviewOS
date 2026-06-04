@@ -4,7 +4,7 @@ WORKDIR /app
 
 # FFmpeg for audio processing (Phase 5)
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg \
+    && apt-get install -y --no-install-recommends ffmpeg gcc python3-dev \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .

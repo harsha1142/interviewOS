@@ -1,7 +1,10 @@
 fastapi
+webrtcvad
 uvicorn[standard]
 python-dotenv
 livekit-api
+livekit-agents[openai]>=0.12.0
+livekit-plugins-silero
 httpx
 pydantic
 python-multipart

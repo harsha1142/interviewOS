@@ -1,32 +1,19 @@
-"""
-smallest.ai Waves TTS — HTTP synthesis.
-Used in Phase 3 (GPT-4o interviewer loop).
-"""
+"""OpenAI TTS — converts text to WAV audio bytes."""
 
-import httpx
+from openai import AsyncOpenAI
 
-from app.config import SMALLEST_AI_API_KEY
+from app.config import OPENAI_API_KEY
 
-TTS_URL = "https://waves-api.smallest.ai/api/v1/lightning/get_speech"
-DEFAULT_VOICE = "emily"
+_client = AsyncOpenAI(api_key=OPENAI_API_KEY)
 
 
-async def synthesize(text: str, voice_id: str = DEFAULT_VOICE) -> bytes:
-    """
-    Convert text to speech via smallest.ai Waves Lightning.
-    Returns raw WAV audio bytes.
-    """
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await client.post(
-            TTS_URL,
-            headers={"Authorization": f"Bearer {SMALLEST_AI_API_KEY}"},
-            json={
-                "text": text,
-                "voice_id": voice_id,
-                "sample_rate": 24000,
-                "speed": 1.0,
-                "add_wav_header": True,
-            },
-        )
-        resp.raise_for_status()
-        return resp.content
+async def synthesize(text: str) -> bytes:
+    if not text.strip():
+        return b""
+    response = await _client.audio.speech.create(
+        model="tts-1",
+        voice="nova",
+        input=text[:4096],
+        response_format="wav",
+    )
+    return response.content
