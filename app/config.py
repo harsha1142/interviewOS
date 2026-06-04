@@ -13,6 +13,10 @@ VIDEO_APP_SECRET: str = os.environ.get("VIDEO_APP_SECRET", "dev-secret-change-me
 # Python API uses HTTPS; browser uses WSS — convert for server-side calls
 LIVEKIT_API_URL: str = LIVEKIT_URL.replace("wss://", "https://").replace("ws://", "http://")
 
+# AssemblyAI — audio-based speech analysis (fluency, filler words, sentiment)
+ASSEMBLYAI_API_KEY: str  = os.environ.get("ASSEMBLYAI_API_KEY", "")
+ASSEMBLYAI_ENABLED: bool = bool(ASSEMBLYAI_API_KEY)
+
 # Cloudflare R2 (S3-compatible) — for LiveKit Egress OGG recordings
 R2_ACCOUNT_ID: str     = os.environ.get("R2_ACCOUNT_ID", "")
 R2_ACCESS_KEY_ID: str  = os.environ.get("R2_ACCESS_KEY_ID", "")

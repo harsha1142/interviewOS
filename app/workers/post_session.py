@@ -11,7 +11,7 @@ from pathlib import Path
 
 from openai import AsyncOpenAI
 
-from app.config import OPENAI_API_KEY
+from app.config import OPENAI_API_KEY, ASSEMBLYAI_ENABLED
 from app.services import scoring_service
 from app.session_store import sessions, persist
 
@@ -52,6 +52,21 @@ async def run_post_session(session_id: str) -> None:
     else:
         print(f"[post_session] no OGG found, using conversation_history only")
         session["audio_transcript"] = None
+
+    # 2b. AssemblyAI speech analysis (speaking rate, filler words, sentiment)
+    if ogg_path.exists() and ASSEMBLYAI_ENABLED:
+        try:
+            from app.services import assemblyai_service
+            speech_metrics = await assemblyai_service.analyze_audio(ogg_path)
+            session["speech_metrics"] = speech_metrics
+            print(f"[post_session] speech analysis done: "
+                  f"{speech_metrics.get('words_per_minute', '?')} wpm, "
+                  f"{speech_metrics.get('filler_word_count', 0)} fillers")
+        except Exception as exc:
+            print(f"[post_session] AssemblyAI analysis failed: {exc}")
+            session["speech_metrics"] = None
+    else:
+        session.setdefault("speech_metrics", None)
 
     # 3. GPT-4o scoring
     try:

@@ -25,6 +25,9 @@ JOB DESCRIPTION (use only to judge answer relevance):
 INTERVIEW TRANSCRIPT:
 {full_transcript}
 
+SPEECH METRICS (measured from audio recording — use these for fluency, confidence, stress scores):
+{speech_metrics_section}
+
 Return ONLY a valid JSON object. No explanation, no markdown.
 
 {{
@@ -62,9 +65,35 @@ async def score_session(session: dict) -> dict:
     else:
         transcript_text = _format_transcript_for_prompt(session)
 
+    # Build speech metrics section for prompt
+    metrics = session.get("speech_metrics")
+    if metrics:
+        sentiment = metrics.get("candidate_sentiment", {})
+        speakers  = metrics.get("speakers", {})
+        fillers   = metrics.get("filler_word_breakdown", {})
+        speech_metrics_section = (
+            f"- Speaking rate: {metrics.get('words_per_minute', 'N/A')} words/min "
+            f"(fluent range: 120-180 wpm)\n"
+            f"- Filler words: {metrics.get('filler_word_count', 0)} total "
+            f"({', '.join(f'{k}:{v}' for k,v in fillers.items()) or 'none detected'})\n"
+            f"- Candidate sentiment: "
+            f"{round(sentiment.get('positive',0)*100)}% positive, "
+            f"{round(sentiment.get('neutral',0)*100)}% neutral, "
+            f"{round(sentiment.get('negative',0)*100)}% negative\n"
+            f"- Candidate speaking time: {speakers.get('candidate_speaking_time_s', 'N/A')}s "
+            f"vs interviewer: {speakers.get('interviewer_speaking_time_s', 'N/A')}s\n"
+            f"- Key phrases mentioned: {', '.join(metrics.get('highlights', [])) or 'none'}"
+        )
+    else:
+        speech_metrics_section = (
+            "Not available — no audio recording or analysis failed. "
+            "Estimate fluency, confidence, and stress from transcript text only."
+        )
+
     prompt = _SCORING_PROMPT.format(
         jd_text=session["jd"],
         full_transcript=transcript_text or "(no transcript available)",
+        speech_metrics_section=speech_metrics_section,
     )
 
     response = await client.chat.completions.create(
@@ -194,4 +223,5 @@ def _build_report(session: dict, scores: dict) -> dict:
         "recording_available": bool(session.get("ogg_path")),
         "recording_path":      session.get("ogg_path"),
         "audio_transcript":    session.get("audio_transcript"),  # raw Whisper output
+        "speech_metrics":      session.get("speech_metrics"),    # AssemblyAI analysis
     }
