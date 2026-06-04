@@ -11,6 +11,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from app.config import EGRESS_ENABLED
 from app.session_store import sessions
 from app.workers import post_session
 
@@ -100,7 +101,24 @@ async def _apply_warning(
             "type": "terminate",
             "data": {"reason": f"{reason} — 3rd violation", "warning_count": count},
         })
-        asyncio.create_task(post_session.run_post_session(session_id))
+
+        egress_id = session.get("egress_id")
+        if egress_id and EGRESS_ENABLED:
+            # Stop egress — EgressEnded webhook will trigger post_session
+            # after the OGG file is downloaded from R2. This ensures scoring
+            # always has the full recording even on abrupt termination.
+            async def _stop_and_wait():
+                try:
+                    from app.services.livekit_service import stop_egress
+                    await stop_egress(egress_id)
+                except Exception as exc:
+                    print(f"[Proctoring] stop_egress failed: {exc}")
+                    # Fall back to direct post_session if egress stop fails
+                    asyncio.create_task(post_session.run_post_session(session_id))
+            asyncio.create_task(_stop_and_wait())
+        else:
+            # No egress configured — trigger post_session directly
+            asyncio.create_task(post_session.run_post_session(session_id))
     else:
         await websocket.send_json({
             "type": "warning",
