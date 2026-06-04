@@ -372,13 +372,39 @@ function startVisualization() {
 
 function connectWebSocket() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  state.ws = new WebSocket(`${proto}//${location.host}/ws/${state.sessionId}`);
+  const wsUrl = `${proto}//${location.host}/ws/${state.sessionId}`;
+  console.log('[WS] Connecting to:', wsUrl);
+  state.ws = new WebSocket(wsUrl);
+
+  state.ws.addEventListener('open', () => {
+    console.log('[WS] Connected');
+  });
 
   state.ws.addEventListener('message', (ev) => {
-    try { handleServerMessage(JSON.parse(ev.data)); }
-    catch { console.error('Bad WS message:', ev.data); }
+    try {
+      const msg = JSON.parse(ev.data);
+      // Log with actual data for debugging
+      if (msg.type === 'question') {
+        console.log('[WS] Question Q' + msg.data.question_number + ':', msg.data.text.substring(0, 100));
+      } else if (msg.type === 'transcript') {
+        console.log('[WS] Transcript received:', JSON.stringify(msg.data));
+      } else {
+        console.log('[WS] Message received:', msg.type, msg);
+      }
+      handleServerMessage(msg);
+    }
+    catch (e) {
+      console.error('[WS] Bad WS message:', ev.data, e);
+    }
   });
-  state.ws.addEventListener('error', (e) => console.error('WS error', e));
+
+  state.ws.addEventListener('close', (e) => {
+    console.log('[WS] Closed', e.code, e.reason);
+  });
+
+  state.ws.addEventListener('error', (e) => {
+    console.error('[WS] Error:', e);
+  });
 }
 
 // ─── Message handlers ─────────────────────────────────────────────────────────
@@ -459,6 +485,7 @@ function _sendWs(type) {
 }
 
 function playAudio(b64) {
+  console.log('[TTS] playAudio called, b64 length:', b64.length);
   document.getElementById('submit-btn').disabled = true;
 
   // Revoke any previous object URL to avoid memory leaks
@@ -469,35 +496,52 @@ function playAudio(b64) {
 
   const player = state.ttsPlayer;
   if (!player) {
+    console.error('[TTS] ERROR: ttsPlayer not initialized');
     _readyForAnswer();
     return;
   }
 
-  const binary = atob(b64);
-  const bytes  = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  try {
+    const binary = atob(b64);
+    const bytes  = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
 
-  const blob = new Blob([bytes], { type: 'audio/wav' });
-  state.ttsObjectUrl = URL.createObjectURL(blob);
+    const blob = new Blob([bytes], { type: 'audio/wav' });
+    state.ttsObjectUrl = URL.createObjectURL(blob);
+    console.log('[TTS] Blob created:', blob.size, 'bytes, URL:', state.ttsObjectUrl);
 
-  // Stop any currently playing TTS before starting a new one
-  player.pause();
-  player.currentTime = 0;
+    // Stop any currently playing TTS before starting a new one
+    player.pause();
+    player.currentTime = 0;
 
-  function onDone() {
-    // 300 ms buffer so any room echo fully clears before mic recording resumes
-    setTimeout(() => {
-      _sendWs('ai_speaking_end');
-      _readyForAnswer();
-    }, 300);
+    function onDone() {
+      console.log('[TTS] onDone called');
+      // 300 ms buffer so any room echo fully clears before mic recording resumes
+      setTimeout(() => {
+        _sendWs('ai_speaking_end');
+        _readyForAnswer();
+      }, 300);
+    }
+
+    player.onended = onDone;
+    player.onerror = (e) => {
+      console.error('[TTS] Player error:', e);
+      onDone();
+    };
+    player.src = state.ttsObjectUrl;
+    console.log('[TTS] Set player src, about to call play()');
+
+    _sendWs('ai_speaking_start');
+    player.play()
+      .then(() => console.log('[TTS] play() succeeded'))
+      .catch((e) => {
+        console.error('[TTS] play() failed:', e);
+        onDone();
+      });
+  } catch (e) {
+    console.error('[TTS] Exception in playAudio:', e);
+    _readyForAnswer();
   }
-
-  player.onended = onDone;
-  player.onerror = onDone;
-  player.src = state.ttsObjectUrl;
-
-  _sendWs('ai_speaking_start');
-  player.play().catch(onDone);
 }
 
 function _readyForAnswer() {
@@ -618,6 +662,7 @@ function escapeHtml(str) {
 
 document.getElementById('submit-btn').addEventListener('click', () => {
   if (state.ws?.readyState === WebSocket.OPEN) {
+    console.log('[SUBMIT] User clicked Submit button');
     // Safety net: ensure backend exits ai_speaking mode before processing the answer
     _sendWs('ai_speaking_end');
     state.ws.send(JSON.stringify({ type: 'submit', data: {} }));

@@ -15,7 +15,13 @@ async def synthesize(text: str, voice_id: str = DEFAULT_VOICE) -> bytes:
     """
     Convert text to speech via smallest.ai Waves Lightning.
     Returns raw WAV audio bytes.
+    Smallest.ai has a text length limit (~300 chars), so truncate if needed.
     """
+    MAX_CHARS = 200  # Smallest.ai has strict limit, use safety margin
+    if len(text) > MAX_CHARS:
+        text = text[:MAX_CHARS].rsplit(' ', 1)[0] + '.'
+        print(f"[TTS] Text truncated to {len(text)} chars (was longer)")
+
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.post(
             TTS_URL,

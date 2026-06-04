@@ -80,12 +80,14 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
 
                 elif msg_type == "ai_speaking_start":
                     session["ai_speaking"] = True
+                    print(f"[AI_SPEAKING] START")
                     # Clear the PCM buffer — we only want the candidate's answer
                     audio_file.flush()
                     audio_path.write_bytes(b"")
 
                 elif msg_type == "ai_speaking_end":
                     session["ai_speaking"] = False
+                    print(f"[AI_SPEAKING] END")
 
                 elif msg_type == "tab_switch":
                     await _handle_tab_switch(websocket, session, session_id, data)
@@ -129,6 +131,7 @@ async def _handle_submit(
 
     # STT
     pcm_data = audio_path.read_bytes() if audio_path.exists() else b""
+    print(f"[SUBMIT] Q{session['questions_asked']}: audio file size = {len(pcm_data)} bytes")
     transcript = ""
     if pcm_data:
         try:
@@ -199,10 +202,12 @@ async def _ask_next_question(websocket: WebSocket, session: dict, session_id: st
     # TTS (graceful fallback to text-only if it fails)
     audio_b64: str | None = None
     try:
+        print(f"[TTS] Starting synthesis for Q{session['questions_asked']}: {text[:80]}...")
         audio_bytes = await tts_service.synthesize(text)
+        print(f"[TTS] Success: {len(audio_bytes)} bytes")
         audio_b64 = base64.b64encode(audio_bytes).decode()
     except Exception as exc:
-        print(f"[TTS error] {session_id}: {exc}")
+        print(f"[TTS] ERROR for Q{session['questions_asked']}: {exc}")
 
     # Store AI turn
     session["conversation_history"].append({
@@ -223,13 +228,19 @@ async def _ask_next_question(websocket: WebSocket, session: dict, session_id: st
 
     await websocket.send_json({"type": "question", "data": payload})
 
-    if is_complete:
+    # Safety: only end interview if we've asked at least 6 questions
+    min_questions = 6
+    if is_complete and session["questions_asked"] >= min_questions:
         session["state"] = "COMPLETING"
         await websocket.send_json({
             "type": "interview_end",
             "data": {"message": f"Thank you {session['candidate_name']}, your interview is complete."},
         })
         asyncio.create_task(post_session.run_post_session(session_id))
+        return
+    elif is_complete:
+        # GPT-4o tried to end too early — ignore and continue
+        print(f"[LLM] Premature interview_end at Q{session['questions_asked']} (need {min_questions}) — continuing")
         return
 
     # Start per-question timer
