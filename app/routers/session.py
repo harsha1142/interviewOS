@@ -149,7 +149,41 @@ async def get_report(session_id: str):
     if pdf_path and Path(pdf_path).exists():
         report["transcript_pdf_url"] = f"/api/report/{session_id}/transcript.pdf"
 
+    # Inject recording URL endpoint if recording is available
+    if session.get("ogg_path"):
+        report["recording_url_endpoint"] = f"/api/report/{session_id}/recording-url"
+
     return report
+
+
+@router.get("/report/{session_id}/recording-url", dependencies=[Depends(require_secret)])
+async def get_recording_url(session_id: str):
+    """
+    Generate a short-lived presigned URL for the OGG recording stored in Cloudflare R2.
+    URL is valid for 1 hour. HR can use it to stream or download the recording directly
+    from R2 without going through this server.
+    """
+    session = _get_or_404(session_id)
+
+    if not session.get("ogg_path"):
+        raise HTTPException(status_code=404, detail="No recording available for this session")
+
+    from app.services.r2_service import generate_recording_url
+    url = generate_recording_url(session_id)
+
+    if not url:
+        raise HTTPException(
+            status_code=503,
+            detail="Recording storage not configured (R2 credentials missing)"
+        )
+
+    return {
+        "session_id": session_id,
+        "download_url": url,
+        "expires_in_seconds": 3600,
+        "format": "audio/ogg",
+        "candidate_name": session.get("candidate_name"),
+    }
 
 
 @router.get("/report/{session_id}/transcript.pdf", dependencies=[Depends(require_secret)])
