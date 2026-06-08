@@ -222,9 +222,21 @@ async function connectToRoom() {
     }
   });
 
+  // Agent sends question text + transcripts via LiveKit data messages
+  state.room.on(RoomEvent.DataReceived, (data) => {
+    try {
+      const msg = JSON.parse(new TextDecoder().decode(data));
+      console.log('[LiveKit] Data message:', msg.type);
+      handleServerMessage(msg);
+    } catch (e) {
+      console.error('[LiveKit] Bad data message:', e);
+    }
+  });
+
   state.room.on(RoomEvent.TrackUnsubscribed, (track) => {
     if (track.kind === Track.Kind.Audio) {
       track.detach();
+      showListening();
     }
   });
 
@@ -389,8 +401,16 @@ function handleServerMessage(msg) {
 function showQuestion(data) {
   document.getElementById('question-text').textContent = data.text;
   document.getElementById('ai-status').textContent = 'Alex is speaking…';
+  const indicator = document.getElementById('listening-indicator');
+  if (indicator) indicator.classList.add('hidden');
   clearNudge();
   resetQuestionTimer();
+}
+
+function showListening() {
+  document.getElementById('ai-status').textContent = 'Your turn — speak your answer';
+  const indicator = document.getElementById('listening-indicator');
+  if (indicator) indicator.classList.remove('hidden');
 }
 
 function showTranscript(text) {

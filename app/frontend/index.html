@@ -370,6 +370,14 @@
       flex-shrink: 0;
     }
 
+    .listening-indicator {
+      text-align: center;
+      color: var(--accent);
+      font-size: 15px;
+      padding: 12px;
+      animation: pulse 1.5s infinite;
+    }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.5} }
     .btn-submit {
       padding: 13px 52px;
       background: var(--accent);
@@ -505,9 +513,9 @@
         </div>
 
         <div class="question-panel">
-          <div id="ai-status" class="ai-status">Connecting…</div>
+          <div id="ai-status" class="ai-status">Alex is joining…</div>
           <div id="question-text" class="question-text">
-            Please wait while we connect you to your interviewer.
+            Alex will speak your first question shortly…
           </div>
           <div id="question-nudge" class="question-nudge hidden"></div>
           <div class="timer-row">
@@ -518,7 +526,9 @@
       </div>
 
       <div class="room-bottom">
-        <button id="submit-btn" class="btn-submit">Submit Answer</button>
+        <div id="listening-indicator" class="listening-indicator hidden">
+          🎤 Alex is listening…
+        </div>
       </div>
 
     </div>

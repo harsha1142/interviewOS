@@ -4,10 +4,11 @@
 // Phase 5    — frame capture (periodic + on violation)
 
 const MODEL_URL        = '/static/models';
-const FACE_CHECK_MS    = 3000;    // face detection every 3 s
+const FACE_CHECK_MS    = 4000;    // face detection every 4 s
 const FRAME_PERIOD_MS  = 60000;   // identity frame every 60 s
-const NO_FACE_GRACE    = 3;       // consecutive misses before flagging
+const NO_FACE_GRACE    = 5;       // consecutive misses before flagging
 const SCORE_THRESHOLD  = 0.3;
+const STARTUP_GRACE_MS = 20000;   // wait 20s before any violations can fire
 const JPEG_QUALITY     = 0.8;     // 80% — matches plan spec
 
 let _getWs       = null;
@@ -16,6 +17,7 @@ let _modelReady  = false;
 let _noFaceCount = 0;
 let _faceInterval  = null;
 let _frameInterval = null;
+let _startupGrace  = true;   // violations suppressed during startup
 
 
 // ─── Public API ───────────────────────────────────────────────────────────────
@@ -23,6 +25,10 @@ let _frameInterval = null;
 function initProctoring(getWs, getVideoEl) {
   _getWs     = getWs;
   _getVideoEl = getVideoEl;
+
+  // Suppress all violations for the first 20s while camera warms up
+  _startupGrace = true;
+  setTimeout(() => { _startupGrace = false; }, STARTUP_GRACE_MS);
 
   _initTabSwitch();
   _initFaceDetection();
@@ -42,7 +48,8 @@ function stopProctoring() {
 
 function _initTabSwitch() {
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) _send('tab_switch', { timestamp: new Date().toISOString() });
+    if (document.hidden && !_startupGrace)
+      _send('tab_switch', { timestamp: new Date().toISOString() });
   });
 }
 
@@ -87,16 +94,18 @@ async function _checkFace() {
   if (count === 0) {
     _noFaceCount++;
     _setFaceStatus('no_face');
-    if (_noFaceCount >= NO_FACE_GRACE) {
+    if (_noFaceCount >= NO_FACE_GRACE && !_startupGrace) {
       _noFaceCount = 0;
-      _captureFrame('violation');   // evidence frame before sending violation
+      _captureFrame('violation');
       _send('face_violation', { violation: 'no_face', timestamp: new Date().toISOString() });
     }
   } else if (count > 1) {
     _noFaceCount = 0;
     _setFaceStatus('multiple_faces');
-    _captureFrame('violation');     // evidence frame
-    _send('face_violation', { violation: 'multiple_faces', timestamp: new Date().toISOString() });
+    if (!_startupGrace) {
+      _captureFrame('violation');
+      _send('face_violation', { violation: 'multiple_faces', timestamp: new Date().toISOString() });
+    }
   } else {
     _noFaceCount = 0;
     _setFaceStatus('detected');
