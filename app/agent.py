@@ -22,12 +22,13 @@ from livekit.plugins import openai, silero
 
 from app.config import OPENAI_API_KEY, EGRESS_ENABLED
 from app.session_store import sessions, load_all, persist
-from app.services.livekit_service import start_audio_egress, stop_egress
+from app.services import recording_service
 
 logger = logging.getLogger("interviewos.agent")
 
-# Phrases that indicate the interview is ending
-_GOODBYE_PHRASES = [
+# Default phrases that indicate the interview is ending — used unless the
+# session supplies its own `goodbye_phrases` (Change 4: generic blackbox).
+_DEFAULT_GOODBYE_PHRASES = [
     "end of our interview",
     "brings us to the end",
     "thank you so much",
@@ -41,8 +42,15 @@ def prewarm(proc: JobProcess):
 
 
 def _build_system_prompt(session: dict) -> str:
+    """
+    Fallback system prompt for the legacy job-interview behaviour, used only
+    when the caller doesn't supply `system_prompt` (Change 4: generic
+    prompt-based blackbox). New integrations should send a complete
+    `system_prompt` in the session-start payload.
+    """
+    agent_name = session.get("agent_name") or "Alex"
     return f"""\
-You are a professional AI interviewer named Alex conducting a structured
+You are a professional AI interviewer named {agent_name} conducting a structured
 job interview on behalf of a company.
 
 CANDIDATE INFORMATION:
@@ -65,7 +73,7 @@ INTERVIEW RULES:
 - Keep your responses concise — you are speaking out loud, not writing
 - Do not repeat a question already asked
 - Do not mention that you are an AI unless directly asked
-- If directly asked, say: "I'm Alex, your interviewer today"
+- If directly asked, say: "I'm {agent_name}, your interviewer today"
 - Listen carefully to each answer before asking the next question
 
 STRUGGLE DETECTION:
@@ -110,7 +118,7 @@ async def entrypoint(ctx: JobContext):
     # Start Egress recording before candidate joins (captures full session)
     if EGRESS_ENABLED:
         try:
-            egress_id = await start_audio_egress(room_name, session_id)
+            egress_id = await recording_service.start_recording(room_name, session_id)
             session["egress_id"] = egress_id
             session["recording_available"] = True
             persist(session_id, session)
@@ -127,9 +135,19 @@ async def entrypoint(ctx: JobContext):
     session["started_at"] = datetime.now(timezone.utc).isoformat()
     persist(session_id, session)
 
+    # Generic prompt-based blackbox (Change 4): the caller can supply a
+    # complete system prompt, voice, agent name, goodbye phrases, and
+    # minimum-question count. Fall back to the legacy job-interview defaults
+    # if not provided, for backward compatibility.
+    system_prompt = session.get("system_prompt") or _build_system_prompt(session)
+    agent_voice = session.get("agent_voice") or "alloy"
+    agent_name = session.get("agent_name") or "Alex"
+    goodbye_phrases = session.get("goodbye_phrases") or _DEFAULT_GOODBYE_PHRASES
+    min_questions = session.get("min_questions") or 6
+
     # Build the interview agent with OpenAI pipeline
     interview_agent = Agent(
-        instructions=_build_system_prompt(session),
+        instructions=system_prompt,
     )
 
     # Create the voice session
@@ -145,7 +163,7 @@ async def entrypoint(ctx: JobContext):
         ),
         tts=openai.TTS(
             model="tts-1",
-            voice="alloy",
+            voice=agent_voice,
             api_key=OPENAI_API_KEY,
         ),
     )
@@ -182,18 +200,26 @@ async def entrypoint(ctx: JobContext):
             ctx.room.local_participant.publish_data(payload, reliable=True)
         )
 
-    # ── Event: Alex finished speaking ─────────────────────────────────────────
+    # ── Event: agent finished speaking ────────────────────────────────────────
+    # Note: livekit-agents 1.x removed the old `agent_speech_committed` event.
+    # `conversation_item_added` fires for both user and assistant turns once
+    # they're committed to the chat context — filter to assistant turns here
+    # (user turns are already handled by `on_user_speech` above).
 
-    @agent_session.on("agent_speech_committed")
-    def on_agent_speech(ev):
-        text = getattr(ev, "transcript", "") or ""
-        if not text.strip():
+    @agent_session.on("conversation_item_added")
+    def on_conversation_item(ev):
+        item = ev.item
+        if getattr(item, "role", None) != "assistant":
             return
 
-        logger.info(f"[Agent] Alex said: {text[:80]}")
+        text = (item.text_content or "").strip()
+        if not text:
+            return
+
+        logger.info(f"[Agent] {agent_name} said: {text[:80]}")
         session.setdefault("conversation_history", []).append({
             "speaker": "ai",
-            "text": text.strip(),
+            "text": text,
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "question_number": session.get("questions_asked", 0),
         })
@@ -204,19 +230,20 @@ async def entrypoint(ctx: JobContext):
         payload = _json.dumps({
             "type": "question",
             "data": {
-                "text": text.strip(),
+                "text": text,
                 "question_number": session.get("questions_asked", 0),
                 "has_audio": True,
+                "agent_name": agent_name,
             }
         }).encode()
         asyncio.create_task(
             ctx.room.local_participant.publish_data(payload, reliable=True)
         )
 
-        # Detect interview end from Alex's farewell speech
+        # Detect interview end from the agent's farewell speech
         text_lower = text.lower()
-        is_goodbye = any(phrase in text_lower for phrase in _GOODBYE_PHRASES)
-        enough_questions = session.get("questions_asked", 0) >= 6
+        is_goodbye = any(phrase in text_lower for phrase in goodbye_phrases)
+        enough_questions = session.get("questions_asked", 0) >= min_questions
 
         if is_goodbye and enough_questions:
             asyncio.create_task(_finish_interview(ctx, session, session_id))
@@ -234,22 +261,21 @@ async def entrypoint(ctx: JobContext):
     logger.info(f"[Agent] Session started, sending greeting...")
 
     # Build greeting text
+    job_title = session.get("job_title")
+    if job_title:
+        intro = f"Welcome to the {job_title} interview. "
+    else:
+        intro = ""
     greeting = (
-        f"Hello {session['candidate_name']}! I'm Alex, your interviewer today. "
-        f"Welcome to the {session['job_title']} interview. "
+        f"Hello {session['candidate_name']}! I'm {agent_name}, your interviewer today. "
+        f"{intro}"
         f"I'll be asking you several questions — please speak clearly and take your time. "
         f"Let's get started."
     )
 
-    # Save greeting to conversation_history BEFORE speaking it
-    # (agent_speech_committed doesn't fire for say())
-    session.setdefault("conversation_history", []).append({
-        "speaker": "ai",
-        "text": greeting,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "question_number": 0,
-    })
-    persist(session_id, session)
+    # Note: the greeting is recorded in conversation_history by the
+    # `conversation_item_added` handler (on_conversation_item) once `say()`
+    # below commits it — no need to append it manually here.
 
     # Disable mic while greeting plays (avoid capturing ambient noise)
     agent_session.input.set_audio_enabled(False)
@@ -270,7 +296,7 @@ async def _finish_interview(ctx: JobContext, session: dict, session_id: str):
     egress_id = session.get("egress_id")
     if egress_id and EGRESS_ENABLED:
         try:
-            await stop_egress(egress_id)
+            await recording_service.stop_recording(egress_id)
             logger.info(f"[Agent] Egress stopped: {egress_id}")
         except Exception as e:
             logger.error(f"[Agent] Egress stop failed: {e}")

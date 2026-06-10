@@ -62,19 +62,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   state.sessionInfo = await res.json();
+  state.agentName = state.sessionInfo.agent_name || 'Alex';
   document.getElementById('candidate-name').textContent = state.sessionInfo.candidate_name;
   document.getElementById('job-role').textContent       = state.sessionInfo.job_role_name;
-
-  const expiry = new Date(state.sessionInfo.expiry_time);
-  document.getElementById('expiry-time').textContent = expiry.toLocaleString();
-
-  if (Date.now() > expiry.getTime()) {
-    const btn = document.getElementById('begin-btn');
-    btn.disabled    = true;
-    btn.textContent = 'Link Expired';
-    document.getElementById('expiry-note').textContent =
-      'This interview link has expired. Please contact the HR team.';
-  }
 
   show('screen-landing');
 });
@@ -182,7 +172,7 @@ async function connectToRoom() {
     show('screen-room');
     document.getElementById('room-candidate-name').textContent = state.sessionInfo.candidate_name;
     document.getElementById('room-job-title').textContent      = state.sessionInfo.job_role_name;
-    document.getElementById('ai-status').textContent = 'Alex is joining…';
+    document.getElementById('ai-status').textContent = `${state.agentName} is joining…`;
     startElapsedTimer();
     connectWebSocket();
     if (typeof initProctoring === 'function') {
@@ -218,7 +208,7 @@ async function connectToRoom() {
       const el = track.attach();
       el.autoplay = true;
       document.body.appendChild(el);
-      document.getElementById('ai-status').textContent = 'Alex is speaking…';
+      document.getElementById('ai-status').textContent = `${state.agentName} is speaking…`;
     }
   });
 
@@ -367,7 +357,7 @@ function handleServerMessage(msg) {
       break;
 
     case 'ai_thinking':
-      document.getElementById('ai-status').textContent = 'Alex is thinking…';
+      document.getElementById('ai-status').textContent = `${state.agentName} is thinking…`;
       break;
 
     case 'question_nudge':
@@ -400,7 +390,7 @@ function handleServerMessage(msg) {
 
 function showQuestion(data) {
   document.getElementById('question-text').textContent = data.text;
-  document.getElementById('ai-status').textContent = 'Alex is speaking…';
+  document.getElementById('ai-status').textContent = `${data.agent_name || state.agentName} is speaking…`;
   const indicator = document.getElementById('listening-indicator');
   if (indicator) indicator.classList.add('hidden');
   clearNudge();
@@ -429,7 +419,7 @@ function resetQuestionTimer() {
     state.questionSeconds = Math.max(0, state.questionSeconds - 1);
     _renderQuestionTimer();
     if (state.questionSeconds === NUDGE_AT) {
-      showNudge('Take your time — Alex is listening.');
+      showNudge(`Take your time — ${state.agentName} is listening.`);
     }
     if (state.questionSeconds === 0) {
       clearInterval(state.questionInterval);

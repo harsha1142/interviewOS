@@ -12,14 +12,25 @@ class ScreeningScores(BaseModel):
 
 class SessionStartRequest(BaseModel):
     candidate_name: str
-    resume_text: str
-    jd_text: str
-    job_role_id: str
-    job_role_name: str
+    resume_text: Optional[str] = ""
+    jd_text: Optional[str] = ""
+    job_role_id: Optional[str] = ""
+    job_role_name: Optional[str] = ""
     written_test: Optional[str] = ""
     screening_scores: Optional[ScreeningScores] = None
-    slot_time: str
-    expiry_time: str
+    slot_time: Optional[str] = None
+    expiry_time: Optional[str] = None
+
+    # Push-based callback lifecycle (Change 1)
+    callback_url: Optional[str] = None
+    session_token: Optional[str] = None
+
+    # Generic prompt-based blackbox (Change 4)
+    system_prompt: Optional[str] = None
+    agent_voice: Optional[str] = "alloy"
+    agent_name: Optional[str] = "Alex"
+    goodbye_phrases: Optional[list[str]] = None
+    min_questions: Optional[int] = 6
 
 
 class SessionStartResponse(BaseModel):

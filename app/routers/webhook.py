@@ -5,20 +5,17 @@ Receives EgressEnded events → downloads OGG from Cloudflare R2 → triggers po
 
 import asyncio
 import logging
-from pathlib import Path
 
-import httpx
 from fastapi import APIRouter, Request, HTTPException
 from livekit.api import WebhookReceiver
 
 from app.config import LIVEKIT_API_KEY, LIVEKIT_API_SECRET
-from app.session_store import sessions, load_all
+from app.session_store import sessions, load_all, persist
+from app.services import recording_service
 from app.workers import post_session
 
 router = APIRouter(prefix="/webhook")
 logger = logging.getLogger("interviewos.webhook")
-
-TMP_BASE = Path("/tmp/interviewos")
 
 
 @router.post("/livekit")
@@ -82,30 +79,12 @@ async def _handle_egress_ended(egress_info) -> None:
             logger.error(f"[Webhook] Session not found: {session_id}")
             return
 
-        # Download OGG to local disk
-        ogg_dir = TMP_BASE / session_id
-        ogg_dir.mkdir(parents=True, exist_ok=True)
-        ogg_path = ogg_dir / "audio.ogg"
+        # Download OGG to local disk via the recording service
+        await recording_service.on_egress_complete(session_id, session, download_url)
+        persist(session_id, session)
 
-        if download_url:
-            await _download_file(download_url, ogg_path)
-            logger.info(f"[Webhook] OGG saved to {ogg_path} ({ogg_path.stat().st_size} bytes)")
-            session["ogg_path"] = str(ogg_path)
-        else:
-            logger.warning(f"[Webhook] No download URL for session {session_id}")
-
-        # Trigger post-session scoring
+        # Trigger post-session handling
         asyncio.create_task(post_session.run_post_session(session_id))
 
     except Exception as e:
         logger.error(f"[Webhook] Error handling egress_ended: {e}")
-
-
-async def _download_file(url: str, dest: Path) -> None:
-    """Download a file from URL to local path."""
-    async with httpx.AsyncClient(timeout=120.0, follow_redirects=True) as client:
-        async with client.stream("GET", url) as resp:
-            resp.raise_for_status()
-            with open(dest, "wb") as f:
-                async for chunk in resp.aiter_bytes(chunk_size=65536):
-                    f.write(chunk)

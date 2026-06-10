@@ -109,8 +109,8 @@ async def _apply_warning(
             # always has the full recording even on abrupt termination.
             async def _stop_and_wait():
                 try:
-                    from app.services.livekit_service import stop_egress
-                    await stop_egress(egress_id)
+                    from app.services import recording_service
+                    await recording_service.stop_recording(egress_id)
                 except Exception as exc:
                     print(f"[Proctoring] stop_egress failed: {exc}")
                     # Fall back to direct post_session if egress stop fails

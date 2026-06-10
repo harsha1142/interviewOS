@@ -36,6 +36,28 @@ def _get_client():
     return _client
 
 
+def delete_recording(session_id: str) -> bool:
+    """
+    Delete the session's OGG recording from R2 (called after the HR/middle-layer
+    module acknowledges receipt of the pushed recording — Change 1's
+    /acknowledge endpoint). interviewOS keeps no permanent copy.
+
+    Returns True if the delete call was made (or R2 isn't configured, in which
+    case there's nothing to delete), False if the delete call failed.
+    """
+    if not EGRESS_ENABLED:
+        return True
+
+    try:
+        client = _get_client()
+        key = f"interviews/{session_id}.ogg"
+        client.delete_object(Bucket=R2_BUCKET_NAME, Key=key)
+        return True
+    except Exception as exc:
+        logger.error(f"[R2] Failed to delete recording for {session_id}: {exc}")
+        return False
+
+
 def generate_recording_url(session_id: str, expires_in: int = 3600) -> str | None:
     """
     Generate a presigned URL for the session's OGG recording in R2.

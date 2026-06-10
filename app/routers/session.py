@@ -1,15 +1,12 @@
 import secrets
-from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException
-from fastapi.responses import FileResponse
 
 from app.config import LIVEKIT_URL, VIDEO_APP_SECRET
 from app.models.schemas import SessionStartRequest, SessionStartResponse
-from app.services import livekit_service, scoring_service, stt_service, tts_service
-from app.session_store import sessions
+from app.services import livekit_service, recording_service, stt_service, tts_service
+from app.session_store import persist, sessions
 
 router = APIRouter(prefix="/api")
 
@@ -88,6 +85,15 @@ async def start_session(payload: SessionStartRequest):
         "started_at": None,
         "last_activity": None,
         "websocket": None,
+        # Push-based callback lifecycle (Change 1)
+        "callback_url": payload.callback_url,
+        "session_token": payload.session_token,
+        # Generic prompt-based blackbox (Change 4)
+        "system_prompt": payload.system_prompt,
+        "agent_voice": payload.agent_voice or "alloy",
+        "agent_name": payload.agent_name or "Alex",
+        "goodbye_phrases": payload.goodbye_phrases,
+        "min_questions": payload.min_questions or 6,
     }
 
     return SessionStartResponse(session_id=session_id)
@@ -96,7 +102,6 @@ async def start_session(payload: SessionStartRequest):
 @router.get("/session/info")
 async def get_session_info(slot_id: str):
     session = _get_or_404(slot_id)
-    _check_expiry(session)
 
     if session["state"] == "COMPLETED":
         raise HTTPException(status_code=403, detail="This interview has already been completed")
@@ -104,7 +109,7 @@ async def get_session_info(slot_id: str):
     return {
         "candidate_name": session["candidate_name"],
         "job_role_name": session["job_title"],
-        "expiry_time": session["expiry_time"],
+        "agent_name": session.get("agent_name") or "Alex",
         "state": session["state"],
     }
 
@@ -112,7 +117,6 @@ async def get_session_info(slot_id: str):
 @router.get("/session/join")
 async def join_session(slot_id: str):
     session = _get_or_404(slot_id)
-    _check_expiry(session)
 
     if session["state"] == "COMPLETED":
         raise HTTPException(status_code=403, detail="Interview already completed")
@@ -137,74 +141,62 @@ async def join_session(slot_id: str):
 
 @router.get("/report/{session_id}", dependencies=[Depends(require_secret)])
 async def get_report(session_id: str):
-    session = _get_or_404(session_id)
-
-    if session["state"] not in ("COMPLETED", "TERMINATED", "FAILED"):
-        return {"status": "not_ready"}
-
-    report = session.get("report", {"status": session["state"]})
-
-    # Inject PDF download URL if the file exists
-    pdf_path = session.get("transcript_pdf_path", "")
-    if pdf_path and Path(pdf_path).exists():
-        report["transcript_pdf_url"] = f"/api/report/{session_id}/transcript.pdf"
-
-    # Inject recording URL endpoint if recording is available
-    if session.get("ogg_path"):
-        report["recording_url_endpoint"] = f"/api/report/{session_id}/recording-url"
-
-    return report
-
-
-@router.get("/report/{session_id}/recording-url", dependencies=[Depends(require_secret)])
-async def get_recording_url(session_id: str):
     """
-    Generate a short-lived presigned URL for the OGG recording stored in Cloudflare R2.
-    URL is valid for 1 hour. HR can use it to stream or download the recording directly
-    from R2 without going through this server.
+    Lightweight status/result endpoint. The full result payload (including the
+    OGG recording) is pushed to `callback_url` when the session completes
+    (see `recording_service.send_recording_to_hr`) — this endpoint exists
+    for polling/debugging only.
     """
     session = _get_or_404(session_id)
 
-    if not session.get("ogg_path"):
-        raise HTTPException(status_code=404, detail="No recording available for this session")
-
-    from app.services.r2_service import generate_recording_url
-    url = generate_recording_url(session_id)
-
-    if not url:
-        raise HTTPException(
-            status_code=503,
-            detail="Recording storage not configured (R2 credentials missing)"
-        )
+    if session["state"] not in ("COMPLETED", "TERMINATED", "FAILED", "ACKNOWLEDGED"):
+        return {"status": "not_ready", "state": session["state"]}
 
     return {
         "session_id": session_id,
-        "download_url": url,
-        "expires_in_seconds": 3600,
-        "format": "audio/ogg",
+        "state": session["state"],
         "candidate_name": session.get("candidate_name"),
+        "job_title": session.get("job_title"),
+        "conversation_history": session.get("conversation_history", []),
+        "proctoring": _proctoring_summary(session),
+        "identity_frames": session.get("frames_b64", []),
+        "recording_available": session.get("recording_available", False),
     }
 
 
-@router.get("/report/{session_id}/transcript.pdf", dependencies=[Depends(require_secret)])
-async def download_transcript_pdf(session_id: str):
-    """Download the interview transcript as a formatted PDF."""
+@router.post("/session/{session_id}/acknowledge", dependencies=[Depends(require_secret)])
+async def acknowledge_session(session_id: str):
+    """
+    Called by the HR/middle-layer module after it has received and stored the
+    completion callback (OGG + transcript + proctoring). interviewOS deletes
+    its local temp files and the R2 copy of the recording, then becomes
+    stateless for this session.
+    """
     session = _get_or_404(session_id)
 
-    pdf_path_str = session.get("transcript_pdf_path", "")
-    if not pdf_path_str:
-        raise HTTPException(status_code=404, detail="Transcript PDF not yet generated")
+    if session["state"] not in ("COMPLETED", "TERMINATED", "FAILED"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Session is in state '{session['state']}', not ready to acknowledge",
+        )
 
-    pdf_path = Path(pdf_path_str)
-    if not pdf_path.exists():
-        raise HTTPException(status_code=404, detail="Transcript PDF file not found on disk")
+    # Delete local /tmp files and the R2 copy of the recording
+    recording_service.cleanup_recording(session_id)
 
-    safe_name = session.get("candidate_name", "candidate").replace(" ", "_")
-    return FileResponse(
-        path=str(pdf_path),
-        media_type="application/pdf",
-        filename=f"interview_transcript_{safe_name}.pdf",
-    )
+    session["state"] = "ACKNOWLEDGED"
+    persist(session_id, session)
+
+    return {"session_id": session_id, "state": "ACKNOWLEDGED"}
+
+
+def _proctoring_summary(session: dict) -> dict:
+    warnings = session.get("warnings", [])
+    return {
+        "tab_switches": sum(1 for w in warnings if w.get("type") == "tab_switch"),
+        "face_violations": sum(1 for w in warnings if str(w.get("type", "")).startswith("face_")),
+        "warnings_issued": len(warnings),
+        "violation_log": warnings,
+    }
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────
@@ -216,58 +208,3 @@ def _get_or_404(session_id: str) -> dict[str, Any]:
     return session
 
 
-def _check_expiry(session: dict[str, Any]) -> None:
-    expiry_str = session.get("expiry_time", "")
-    if not expiry_str:
-        return
-    try:
-        expiry = datetime.fromisoformat(expiry_str.replace("Z", "+00:00"))
-        if expiry.tzinfo is None:
-            expiry = expiry.replace(tzinfo=timezone.utc)
-        if datetime.now(timezone.utc) > expiry:
-            raise HTTPException(status_code=403, detail="This interview link has expired")
-    except ValueError:
-        pass
-
-
-# ── DEV ONLY — remove before production ───────────────────────────────────────
-
-_MOCK_HISTORY = [
-    {"speaker": "ai",        "text": "Hi, I'm Alex! Great to meet you. Let's start — can you tell me a bit about yourself?", "timestamp": None, "question_number": 0},
-    {"speaker": "candidate", "text": "Sure! I've been a backend engineer for five years, mostly Python and FastAPI. I've built REST APIs, worked with PostgreSQL, and recently got into async systems.", "timestamp": None, "question_number": 1},
-    {"speaker": "ai",        "text": "Nice. Walk me through a time you designed a system that needed to scale.", "timestamp": None, "question_number": 1},
-    {"speaker": "candidate", "text": "We had a webhook ingestion service that was hitting 10k events per second at peak. I broke it into an async consumer using Redis Streams, fan-out workers, and a dead-letter queue for retries. Throughput went from 2k to 15k per second.", "timestamp": None, "question_number": 2},
-    {"speaker": "ai",        "text": "Good. How do you approach database migrations in a production environment?", "timestamp": None, "question_number": 2},
-    {"speaker": "candidate", "text": "I don't really know much about that honestly.", "timestamp": None, "question_number": 3},
-    {"speaker": "ai",        "text": "No worries — let's move on. What's your approach to API versioning?", "timestamp": None, "question_number": 3},
-    {"speaker": "candidate", "text": "I prefer URL path versioning — /v1/, /v2/ — because it's explicit. We keep deprecated versions alive for one release cycle with deprecation headers so clients have time to migrate.", "timestamp": None, "question_number": 4},
-]
-
-
-@router.post("/dev/trigger-scoring/{session_id}", dependencies=[Depends(require_secret)])
-async def dev_trigger_scoring(session_id: str):
-    """
-    DEV ONLY — injects mock transcript if session has no history,
-    runs GPT-4o scoring, returns the full Area 10 report.
-    Remove this endpoint before production.
-    """
-    session = _get_or_404(session_id)
-
-    # Inject mock data if nothing has been recorded yet
-    if not session.get("conversation_history"):
-        now = datetime.now(timezone.utc).isoformat()
-        session["started_at"] = session["started_at"] or now
-        history = []
-        for entry in _MOCK_HISTORY:
-            history.append({**entry, "timestamp": now})
-        session["conversation_history"] = history
-        session["questions_asked"] = 4
-
-    try:
-        session["state"] = "COMPLETING"          # set before scoring so status is correct
-        report = await scoring_service.score_session(session)
-        session["state"] = "COMPLETED"
-        session["report"] = report
-        return report
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Scoring failed: {exc}")
